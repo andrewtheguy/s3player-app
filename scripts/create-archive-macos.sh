@@ -12,16 +12,17 @@ Usage:
 
 Options:
   -t, --team-id TEAM_ID       Developer Team ID.
-                              Defaults to DEVELOPMENT_TEAM from Developer.xcconfig.
+                              Defaults to DEVELOPMENT_TEAM from Developer.local.xcconfig.
   -a, --archive-path PATH     Output path for the macOS .xcarchive.
                               Defaults to ./build/${APP_NAME}-macos.xcarchive.
   -c, --configuration NAME    Build configuration. Defaults to Release.
   --allow-provisioning-updates
                               Let xcodebuild create or update signing assets.
+  --no-generate               Skip 'xcodegen generate' (use the project as-is).
   -h, --help                  Show this help.
 
 Environment overrides:
-  TEAM_ID, ARCHIVE_PATH, CONFIGURATION, ALLOW_PROVISIONING_UPDATES
+  TEAM_ID, ARCHIVE_PATH, CONFIGURATION, ALLOW_PROVISIONING_UPDATES, GENERATE
 USAGE
 }
 
@@ -34,6 +35,7 @@ TEAM_ID="${TEAM_ID:-}"
 ARCHIVE_PATH="${ARCHIVE_PATH:-$PROJECT_ROOT/build/${APP_NAME}-macos.xcarchive}"
 CONFIGURATION="${CONFIGURATION:-Release}"
 ALLOW_PROVISIONING_UPDATES="${ALLOW_PROVISIONING_UPDATES:-0}"
+GENERATE="${GENERATE:-1}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -56,6 +58,10 @@ while [[ $# -gt 0 ]]; do
       ALLOW_PROVISIONING_UPDATES=1
       shift
       ;;
+    --no-generate)
+      GENERATE=0
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -76,7 +82,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 detect_project_team_id() {
-  local xcconfig="$PROJECT_ROOT/Developer.xcconfig"
+  local xcconfig="$PROJECT_ROOT/Developer.local.xcconfig"
   [[ -f "$xcconfig" ]] || return 1
 
   /usr/bin/awk '
@@ -101,10 +107,22 @@ fi
 
 [[ -n "$TEAM_ID" ]] || {
   usage >&2
-  die "team ID is required: set DEVELOPMENT_TEAM in Developer.xcconfig (copy Developer.xcconfig.sample) or pass --team-id"
+  die "team ID is required: set DEVELOPMENT_TEAM in Developer.local.xcconfig (copy Developer.local.xcconfig.sample) or pass --team-id"
 }
 
 [[ "$ARCHIVE_PATH" == *.xcarchive ]] || die "--archive-path must end in .xcarchive"
+
+# The .xcodeproj is generated output (gitignored), so it can lag behind
+# project.yml — an archive built from a stale one would silently carry the old
+# version or settings. Regenerate unless told not to.
+if [[ "$GENERATE" == "1" ]]; then
+  command -v xcodegen >/dev/null 2>&1 || die "xcodegen not found (brew install xcodegen)"
+  echo "Generating project from project.yml ..."
+  ( cd "$PROJECT_ROOT" && xcodegen generate )
+fi
+
+[[ -e "$PROJECT_ROOT/${APP_NAME}.xcodeproj" ]] || \
+  die "${APP_NAME}.xcodeproj not found — drop --no-generate or run 'xcodegen generate'"
 
 /bin/mkdir -p "$(/usr/bin/dirname "$ARCHIVE_PATH")"
 
@@ -130,5 +148,5 @@ xcodebuild archive \
   -destination "generic/platform=macOS" \
   -sdk macosx \
   -archivePath "$ARCHIVE_PATH" \
-  "${provisioning_args[@]}" \
+  ${provisioning_args[@]+"${provisioning_args[@]}"} \
   DEVELOPMENT_TEAM="$TEAM_ID"
