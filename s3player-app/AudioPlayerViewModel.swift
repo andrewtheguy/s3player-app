@@ -149,10 +149,17 @@ final class AudioPlayerViewModel: ObservableObject {
     }
 
     func seek(to progress: Double) {
+        guard hasDuration else { return }
+        seek(toSeconds: duration * min(max(progress, 0), 1))
+    }
+
+    func seek(toSeconds seconds: Double) {
         guard hasDuration, let player else { return }
 
-        let clampedProgress = min(max(progress, 0), 1)
-        let targetTime = CMTime(seconds: duration * clampedProgress, preferredTimescale: 600)
+        // Millisecond timescale: chapter boundaries are whole milliseconds, and
+        // a coarser one can round a seek to a chapter's start to just before
+        // it, leaving the previous chapter shown as the current one.
+        let targetTime = CMTime(seconds: min(max(seconds, 0), duration), preferredTimescale: 1000)
 
         player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
