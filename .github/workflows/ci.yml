@@ -1,0 +1,56 @@
+name: CI (Manual)
+
+# Manual only. This workflow can run on the self-hosted macvm runners, which
+# admit it by file and ref (this file on main); never give it a pull_request
+# or push trigger.
+on:
+  workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Runner for the macOS job: the self-hosted macvm runners, or GitHub's macos-latest when they are down or for a run from a branch other than main"
+        type: choice
+        options:
+          - macvm
+          - macos-latest
+        default: macvm
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI (simulator, macOS, unsigned archive)
+    runs-on: ${{ inputs.mac_runner }}
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Show build environment
+        run: |
+          uname -m
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        # Only when missing: a self-hosted runner's Homebrew is shared by its
+        # jobs, which must not upgrade a tool under each other.
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Build under the runner's temp dir
+        # Everything ci/ci.sh builds goes there instead of ./build/ci: the
+        # runner empties it after the job. (The runner context is not
+        # available in a job-level env block, hence a step.)
+        run: echo "S3PLAYER_CI_BUILD_DIR=$RUNNER_TEMP/ci" >> "$GITHUB_ENV"
+
+      # The same jobs ci/ci.sh runs locally, one step each so a failure names
+      # its job. `smoke` is left out: it boots a simulator and leaves the app
+      # installed on it, and a job must leave nothing behind on a shared runner.
+      - name: Build for the iOS Simulator (Debug)
+        run: ci/ci.sh simulator
+
+      - name: Build the Mac app (Release)
+        run: ci/ci.sh macos
+
+      - name: Archive for iOS unsigned (Release) and check the bundle
+        run: ci/ci.sh unsigned

@@ -1,0 +1,115 @@
+# XcodeGen spec for the s3player iOS + macOS app.
+#
+# Generate the Xcode project with:   xcodegen generate
+# Then open s3player-app.xcodeproj and run. The .xcodeproj is generated output
+# and gitignored: change this file, not the project.
+#
+# One multi-destination target (iPhone, iPad, native Mac), pure Swift, no
+# packages. The build settings below are the ones the Xcode-created project
+# carried.
+name: s3player-app
+
+options:
+  bundleIdPrefix: andrewtheguy.s3player
+  deploymentTarget:
+    iOS: "18.4"
+    macOS: "15.4"
+  createIntermediateGroups: true
+  # Project-level presets only. XcodeGen's target presets would pin
+  # CODE_SIGN_IDENTITY to "iPhone Developer"; left unset, the SDK default
+  # applies, so the Mac and Simulator builds sign to run locally with no team
+  # (and Debug keeps the hardened runtime off there). Every target setting the
+  # app needs is spelled out under targets: below.
+  settingPresets: project
+
+# Signing lives in Developer.xcconfig, which #include?s the gitignored
+# per-developer Developer.local.xcconfig. Copy Developer.local.xcconfig.sample
+# to Developer.local.xcconfig and set DEVELOPMENT_TEAM so Xcode/xcodebuild
+# builds sign automatically — same pattern as ../flextunnel-ios and
+# ../ezvpn-apple.
+configFiles:
+  Debug: Developer.xcconfig
+  Release: Developer.xcconfig
+
+# One explicit shared scheme: the project is regenerated, so a scheme Xcode
+# auto-creates in xcuserdata would not survive, and scripts/ and ci/ name it.
+schemes:
+  s3player-app:
+    build:
+      targets:
+        s3player-app: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+settings:
+  base:
+    # DEVELOPMENT_TEAM comes from Developer.xcconfig (see configFiles above).
+    # Not set here: a build setting would override the xcconfig value.
+    CODE_SIGN_STYLE: Automatic
+    SDKROOT: auto
+    SUPPORTED_PLATFORMS: "iphoneos iphonesimulator macosx"
+    SWIFT_VERSION: "5.0"
+    CLANG_CXX_LANGUAGE_STANDARD: gnu++20
+    GCC_C_LANGUAGE_STANDARD: gnu17
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+  configs:
+    Release:
+      VALIDATE_PRODUCT: YES
+
+targets:
+  s3player-app:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - s3player-app
+    settings:
+      base:
+        PRODUCT_NAME: $(TARGET_NAME)
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # A native Mac app, not Catalyst and not the iPad app run on a Mac.
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_PREVIEWS: YES
+        # Info.plist (repo root) only adds UIBackgroundModes = [audio]; every
+        # other key is generated from the INFOPLIST_KEY_ settings below.
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Info.plist
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        LD_RUNPATH_SEARCH_PATHS:
+          - $(inherited)
+          - "@executable_path/Frameworks"
+        STRING_CATALOG_GENERATE_SYMBOLS: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        # The code is written against these: types are MainActor-isolated
+        # unless they say otherwise.
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: YES
+      configs:
+        # Debug is its own app: a separate bundle id and the "DEV" ribbon icon
+        # (scripts/render-icons-debug.swift), so it installs beside a Release
+        # build instead of replacing it.
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.s3player.s3player-app.debug
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Debug
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: andrewtheguy.s3player.s3player-app
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
