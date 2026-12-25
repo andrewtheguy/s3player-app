@@ -222,6 +222,8 @@ scripts/create-archive-macos.sh
 
 This regenerates the project and writes a macOS archive to `./build/s3player-app-macos.xcarchive` using `-destination 'generic/platform=macOS'` and `-sdk macosx`. Same flags/env overrides as the iOS script (`--team-id`, `--archive-path`, `--configuration`, `--allow-provisioning-updates`, `--no-generate`).
 
+Unlike the iOS archive, it needs no Apple Developer team. Without one (no `Developer.local.xcconfig`, no `--team-id`) the app is ad-hoc signed — Xcode's "Sign to Run Locally" — which runs on this Mac and on any other Apple Silicon Mac it is copied to. With a team it is signed with that team's development identity; `--adhoc` skips that even when a team is configured, e.g. over ssh, where the login keychain is not available.
+
 Install the resulting `.app` into `/Applications` via Finder. Reveal it:
 
 ```sh
