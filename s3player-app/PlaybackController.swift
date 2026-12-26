@@ -752,6 +752,11 @@ final class PlaybackController: ObservableObject {
         } catch APIError.unauthorized {
             auth.logout()
             return false
+        } catch APIError.transport(let urlError) where urlError.code == .cancelled {
+            // The task making this write was cancelled (sign-out, pause, or an
+            // episode swap), which says nothing about the network. Queueing it
+            // would leave an entry behind after sign-out cleared the queue.
+            return false
         } catch APIError.transport {
             isOffline = true
             enqueuePendingProgress(
