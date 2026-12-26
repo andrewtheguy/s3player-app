@@ -75,8 +75,8 @@ targets:
     settings:
       base:
         PRODUCT_NAME: $(TARGET_NAME)
-        MARKETING_VERSION: "0.0.3"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "0.0.4"
+        CURRENT_PROJECT_VERSION: "4"
         TARGETED_DEVICE_FAMILY: "1,2"
         # A native Mac app, not Catalyst and not the iPad app run on a Mac.
         SUPPORTS_MACCATALYST: NO
