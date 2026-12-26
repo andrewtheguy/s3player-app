@@ -137,7 +137,7 @@ It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already 
 
 ## Sign-in
 
-The first screen asks for **Host** and **Password**. Host is the backend base URL (e.g. `https://s3player.local.168234.xyz`); password is the site password configured on the server. The bearer token returned by `POST /api/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign Out** in the home toolbar clears it.
+The first screen asks for **Host** and **Password**. Host is the backend base URL (e.g. `https://s3player.local.168234.xyz`); password is the site password configured on the server. The bearer token returned by `POST /api/v1/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign Out** in the home toolbar clears it.
 
 The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom of the sign-in screen and at the end of the home list.
 
@@ -146,19 +146,19 @@ The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom
 ### Browse
 
 - **Home (`StationsView`)** — three sections, in order, hidden when empty:
-  - **Continue listening** — incomplete episodes from `GET /api/player/in-progress`, with a horizontal rail of cards showing show name, date, time slot, and a position/duration progress bar.
-  - **Recently played** — completed episodes from `GET /api/player/recent`, with a "Played" badge.
+  - **Continue listening** — incomplete episodes from `GET /api/v1/player/in-progress`, with a horizontal rail of cards showing show name, date, time slot, and a position/duration progress bar.
+  - **Recently played** — completed episodes from `GET /api/v1/player/recent`, with a "Played" badge.
   - **Stations** — list rows linking into the per-station show list.
   - Rails refresh whenever the home screen reappears (e.g. when popping back from the player); pull-to-refresh refreshes everything.
 - Drilling: `ShowsView` → `MonthsView` (year-grouped sections, months as `01`…`12`) → `EpisodesView` (rows with `yyyy-MM-dd` date + `HH:MM–HH:MM` time slot).
-- Tapping an episode in `EpisodesView` opens an episode details screen first, which loads chapter data from `GET /api/shows/episodes/{id}` and exposes a **Play Episode** CTA.
+- Tapping an episode in `EpisodesView` opens an episode details screen first, which loads chapter data from `GET /api/v1/shows/episodes/{id}` and exposes a **Play Episode** CTA.
 - Tapping a Home rail card still swaps straight into the player.
 
 ### Player
 
-- The episode details screen calls `GET /api/shows/episodes/{id}` to show chapter metadata before playback starts.
-- Calls `GET /api/shows/episodes/{id}/audio_url` for a presigned S3 URL and feeds it to `AVPlayer`.
-- Reads `GET /api/player/episodes/{id}/progress` on entry; if not completed, auto-seeks to the saved position.
+- The episode details screen calls `GET /api/v1/shows/episodes/{id}` to show chapter metadata before playback starts.
+- Calls `GET /api/v1/shows/episodes/{id}/audio_url` for a presigned S3 URL and feeds it to `AVPlayer`.
+- Reads `GET /api/v1/player/episodes/{id}/progress` on entry; if not completed, auto-seeks to the saved position.
 - Transport controls: `−15s` / Play-Pause / `+30s`, plus a draggable scrubber and elapsed-of-total time.
 - **Chapter view**, as on the website: when the episode has chapters the scrubber covers one chapter at a time — the slider runs from that chapter's start to its end, with the chapter's title under it. ◀ / ▶ step to the neighbouring chapters without seeking (the slider dims while the playhead is elsewhere; dragging it seeks into the chapter shown), and the scrubber follows playback from one chapter to the next. **Show full timeline** / **Show chapter view** switch between this and the whole-episode scrubber. Tapping a row in the chapter list seeks to that chapter.
 - **Lock screen / Control Center / AirPlay** show the same metadata and controls via `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`. `UIBackgroundModes = audio` (in `Info.plist`) lets playback continue when the app is backgrounded or the device is locked.
@@ -167,11 +167,11 @@ The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom
 
 The backend allows exactly one active player session at a time. The app:
 
-- Mints a session token on first explicit Play (`POST /api/player/session/claim`) and stores it in `UserDefaults`.
+- Mints a session token on first explicit Play (`POST /api/v1/player/session/claim`) and stores it in `UserDefaults`.
 - Sends `X-Player-Session: <token>` only on session-protected writes (`validate`, `progress`, `complete`).
 - On app launch with a stored token, **blocks** the UI on a single `validate` call (8s timeout). On 409 the token is cleared silently; on transient/timeout the user gets a **Retry** / **Clear and Continue** screen; on 401 the bearer token is invalid and the user is logged out.
 - Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When the active `PlayerView` observes the token going to `nil`, it pauses and switches to **Take Over Playback**.
-- Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end also fires `POST /api/player/episodes/{id}/complete`.
+- Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end also fires `POST /api/v1/player/episodes/{id}/complete`.
 
 ## Architecture
 
@@ -179,7 +179,7 @@ The backend allows exactly one active player session at a time. The app:
 | --- | --- |
 | `s3player-app/s3player_appApp.swift` | App entry. Picks `LoginView` / `SessionValidationView` / `ContentView` based on `AuthViewModel` state. |
 | `s3player-app/AuthViewModel.swift` | Bearer token + player session token storage; launch-time validation with timeout + retry/clear UI; 30s heartbeat. |
-| `s3player-app/LoginView.swift` | Host + password form, `POST /api/auth/login`. |
+| `s3player-app/LoginView.swift` | Host + password form, `POST /api/v1/auth/login`. |
 | `s3player-app/ContentView.swift` | Root `NavigationStack`. Single `EpisodeRouteKey` destination. |
 | `s3player-app/BrowseViews.swift` | `StationsView` (with rails), `ShowsView`, `MonthsView`, `EpisodesView`, `EpisodeDetailView`, `RecentRail`, `RecentCard`. |
 | `s3player-app/PlayerView.swift` | Per-episode UI, session state machine (`inactive` / `activating` / `active` / `displaced`), progress lifecycle. |
@@ -193,22 +193,24 @@ The backend allows exactly one active player session at a time. The app:
 
 All routes use `Authorization: Bearer <site-token>`. Session-protected routes additionally use `X-Player-Session: <player-token>`.
 
+The server serves one API version at a time and answers 410 for any other. The app speaks the version in `APIClient.apiBase` (`api/v1`), builds every request URL from it, and reports a 410 as an API version mismatch on the sign-in screen and wherever a request fails. When the server's version moves, change `apiBase` with it: the previous version stops working at once.
+
 | Method | Path | Notes |
 | --- | --- | --- |
-| `POST` | `/api/auth/login` | Site password → bearer token. |
-| `GET` | `/api/shows/stations` | Home stations list. |
-| `GET` | `/api/shows/stations/{station}/shows` | Per-station shows. |
-| `GET` | `/api/shows/{show_id}/months` | Year+month buckets (years derived client-side). |
-| `GET` | `/api/shows/{show_id}/months/{year}/{month}/episodes` | Episodes in a month. |
-| `GET` | `/api/shows/episodes/{id}` | Episode details + chapter metadata for the pre-play details screen. |
-| `GET` | `/api/shows/episodes/{id}/audio_url` | Presigned S3 URL. |
-| `GET` | `/api/player/episodes/{id}/progress` | Resume offset on entry. |
-| `POST` | `/api/player/session/claim` | Take over the single active session. |
-| `POST` | `/api/player/session/validate` | Detect displacement. Session-protected. |
-| `POST` | `/api/player/episodes/{id}/progress` | Periodic + on pause/exit. Session-protected. |
-| `POST` | `/api/player/episodes/{id}/complete` | On natural end-of-playback. Session-protected. |
-| `GET` | `/api/player/in-progress` | Continue-listening rail. |
-| `GET` | `/api/player/recent` | Recently-played rail. |
+| `POST` | `/api/v1/auth/login` | Site password → bearer token. |
+| `GET` | `/api/v1/shows/stations` | Home stations list. |
+| `GET` | `/api/v1/shows/stations/{station}/shows` | Per-station shows. |
+| `GET` | `/api/v1/shows/{show_id}/months` | Year+month buckets (years derived client-side). |
+| `GET` | `/api/v1/shows/{show_id}/months/{year}/{month}/episodes` | Episodes in a month. |
+| `GET` | `/api/v1/shows/episodes/{id}` | Episode details + chapter metadata for the pre-play details screen. |
+| `GET` | `/api/v1/shows/episodes/{id}/audio_url` | Presigned S3 URL. |
+| `GET` | `/api/v1/player/episodes/{id}/progress` | Resume offset on entry. |
+| `POST` | `/api/v1/player/session/claim` | Take over the single active session. |
+| `POST` | `/api/v1/player/session/validate` | Detect displacement. Session-protected. |
+| `POST` | `/api/v1/player/episodes/{id}/progress` | Periodic + on pause/exit. Session-protected. |
+| `POST` | `/api/v1/player/episodes/{id}/complete` | On natural end-of-playback. Session-protected. |
+| `GET` | `/api/v1/player/in-progress` | Continue-listening rail. |
+| `GET` | `/api/v1/player/recent` | Recently-played rail. |
 
 ## Distribution
 

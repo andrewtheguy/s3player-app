@@ -171,7 +171,7 @@ final class AuthViewModel: ObservableObject {
         errorMessage = nil
         defer { isLoggingIn = false }
 
-        let url = baseURL.appendingPathComponent("api/auth/login")
+        let url = APIClient.apiURL(host: baseURL, path: "auth/login")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -192,6 +192,8 @@ final class AuthViewModel: ObservableObject {
                 passwordText = ""
             case 401:
                 errorMessage = "Incorrect password."
+            case 410:
+                errorMessage = APIClient.unsupportedAPIVersionMessage
             case 422:
                 errorMessage = "Invalid login request."
             default:
