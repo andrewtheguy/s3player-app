@@ -16,6 +16,18 @@ struct NowPlayingSheet: View {
     @State private var isScrubbing = false
     @State private var chapterSummaries: [ChapterSummary] = []
     @State private var expandedSummaries: Set<Int> = []
+    // The scrubber covers one chapter at a time when the episode has chapters,
+    // as on the website; "Show full timeline" switches it to the whole episode.
+    @State private var seekMode: SeekMode = .chapter
+    /// Chapter the scrubber shows after the user steps away from the one being
+    /// played. nil follows playback.
+    @State private var browsedChapterIndex: Int?
+    @State private var chapterScrubSeconds: Double = 0
+
+    private enum SeekMode {
+        case chapter
+        case timeline
+    }
 
     init(controller: PlaybackController) {
         self.controller = controller
@@ -77,8 +89,23 @@ struct NowPlayingSheet: View {
                 guard !isScrubbing else { return }
                 scrubberProgress = newProgress
             }
+            .onChange(of: chapterRestingSeconds) { _, newSeconds in
+                guard !isScrubbing else { return }
+                chapterScrubSeconds = newSeconds
+            }
+            .onChange(of: followedChapterIndex) { _, followed in
+                // Playback reached the chapter the user stepped to: follow it
+                // from here on.
+                if browsedChapterIndex == followed {
+                    browsedChapterIndex = nil
+                }
+            }
+            .onChange(of: controller.currentEpisode?.id) { _, _ in
+                browsedChapterIndex = nil
+            }
             .onAppear {
                 scrubberProgress = displayProgressFraction
+                chapterScrubSeconds = chapterRestingSeconds
             }
             .task(id: controller.currentEpisode?.id) {
                 await loadChapters(for: controller.currentEpisode?.id)
@@ -135,7 +162,7 @@ struct NowPlayingSheet: View {
     private var chaptersSection: some View {
         VStack(spacing: 0) {
             ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in
-                chapterRow(chapter)
+                chapterRow(chapter, index: index)
                 if index < chapters.count - 1 {
                     Divider()
                 }
@@ -215,8 +242,8 @@ struct NowPlayingSheet: View {
         }
     }
 
-    private func chapterRow(_ chapter: Chapter) -> some View {
-        let elapsedMs = Int(player.elapsedTime * 1000)
+    private func chapterRow(_ chapter: Chapter, index: Int) -> some View {
+        let elapsedMs = Int((player.elapsedTime * 1000).rounded())
         let isCurrent = elapsedMs >= chapter.start && elapsedMs < chapter.end
         let chapterDurationMs = max(1, chapter.end - chapter.start)
         let chapterProgress = isCurrent
@@ -229,6 +256,9 @@ struct NowPlayingSheet: View {
         return Button {
             guard !isCurrent else { return }
             controller.seek(toMilliseconds: chapter.start)
+            if player.hasDuration {
+                browse(to: index)
+            }
         } label: {
             HStack(spacing: 12) {
                 Text(chapter.title.isEmpty ? formatMs(chapter.start) : chapter.title)
@@ -457,7 +487,16 @@ struct NowPlayingSheet: View {
         .accessibilityLabel("Mark this episode as completed")
     }
 
+    @ViewBuilder
     private var progressView: some View {
+        if seekMode == .chapter, chapters.indices.contains(selectedChapterIndex) {
+            chapterProgressView(index: selectedChapterIndex)
+        } else {
+            timelineProgressView
+        }
+    }
+
+    private var timelineProgressView: some View {
         VStack(spacing: 10) {
             Slider(
                 value: $scrubberProgress,
@@ -478,7 +517,176 @@ struct NowPlayingSheet: View {
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
+
+            if !chapters.isEmpty {
+                seekModeToggle
+            }
         }
+    }
+
+    // MARK: - Chapter scrubber
+
+    /// The scrubber for one chapter: its slider runs from the chapter's start
+    /// to its end, and the buttons beside it step to the neighbouring chapters
+    /// without seeking. Dragging the slider seeks into the chapter shown.
+    private func chapterProgressView(index: Int) -> some View {
+        let chapter = chapters[index]
+        let range = scrubRange(of: chapter)
+        let isPlayingHere = playheadIsIn(chapter)
+        let seconds = min(max(chapterScrubSeconds, range.lowerBound), range.upperBound)
+        let title = chapter.title.isEmpty ? formatMs(chapter.start) : chapter.title
+
+        return VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                chapterStepButton(
+                    systemImage: "chevron.left",
+                    label: "Previous chapter",
+                    isDisabled: index == 0
+                ) {
+                    browse(to: index - 1)
+                }
+
+                Slider(
+                    value: Binding(
+                        get: { seconds },
+                        set: { chapterScrubSeconds = $0 }
+                    ),
+                    in: range,
+                    onEditingChanged: { editing in
+                        isScrubbing = editing
+                        if editing {
+                            // Pin this chapter for the drag: if playback
+                            // crosses into the next one meanwhile, the slider
+                            // must not switch to it under the user's finger.
+                            browsedChapterIndex = index
+                        } else {
+                            commitChapterScrub(in: chapter)
+                        }
+                    }
+                )
+                .disabled(!player.hasDuration)
+                // The playhead is in another chapter: the thumb rests at this
+                // chapter's start, dimmed, until a drag seeks into it.
+                .opacity(isPlayingHere || isScrubbing ? 1 : 0.5)
+                .accessibilityLabel("Position in chapter")
+
+                chapterStepButton(
+                    systemImage: "chevron.right",
+                    label: "Next chapter",
+                    isDisabled: index >= chapters.count - 1
+                ) {
+                    browse(to: index + 1)
+                }
+            }
+
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .accessibilityLabel("Chapter \(index + 1) of \(chapters.count): \(title)")
+
+            HStack {
+                Text(player.formattedTime(seconds))
+                Spacer()
+                Text(player.formattedTime(Double(chapter.end) / 1000))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+
+            seekModeToggle
+        }
+    }
+
+    private func chapterStepButton(
+        systemImage: String,
+        label: String,
+        isDisabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.footnote.weight(.semibold))
+                .frame(width: 16, height: 20)
+        }
+        .buttonStyle(.bordered)
+        .disabled(isDisabled)
+        .accessibilityLabel(label)
+    }
+
+    private var seekModeToggle: some View {
+        Button(seekMode == .chapter ? "Show full timeline" : "Show chapter view") {
+            if seekMode == .chapter {
+                seekMode = .timeline
+            } else {
+                // Back to the chapter being played, wherever the user had
+                // stepped to before.
+                browsedChapterIndex = nil
+                seekMode = .chapter
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var elapsedMs: Int {
+        Int((displayElapsedSeconds * 1000).rounded())
+    }
+
+    private func playheadIsIn(_ chapter: Chapter) -> Bool {
+        let ms = elapsedMs
+        return ms >= chapter.start && ms < chapter.end
+    }
+
+    /// The chapter the playhead is in; between chapters, the one before it.
+    private var followedChapterIndex: Int {
+        let ms = elapsedMs
+        if let playing = chapters.firstIndex(where: { ms >= $0.start && ms < $0.end }) {
+            return playing
+        }
+        return chapters.lastIndex(where: { $0.start <= ms }) ?? 0
+    }
+
+    private var selectedChapterIndex: Int {
+        if let browsed = browsedChapterIndex, chapters.indices.contains(browsed) {
+            return browsed
+        }
+        return followedChapterIndex
+    }
+
+    /// Show `index` in the scrubber. Stepping back onto the chapter being
+    /// played resumes following playback.
+    private func browse(to index: Int) {
+        guard chapters.indices.contains(index) else { return }
+        browsedChapterIndex = index == followedChapterIndex ? nil : index
+    }
+
+    private func scrubRange(of chapter: Chapter) -> ClosedRange<Double> {
+        let lower = Double(chapter.start) / 1000
+        // A Slider needs a non-empty range, whatever the chapter data says.
+        return lower...max(Double(chapter.end) / 1000, lower + 1)
+    }
+
+    /// Where the chapter slider sits when it is not being dragged: at the
+    /// playhead inside the chapter shown, else at that chapter's start.
+    private var chapterRestingSeconds: Double {
+        guard chapters.indices.contains(selectedChapterIndex) else { return 0 }
+        let chapter = chapters[selectedChapterIndex]
+        return playheadIsIn(chapter) ? displayElapsedSeconds : Double(chapter.start) / 1000
+    }
+
+    private func commitChapterScrub(in chapter: Chapter) {
+        let range = scrubRange(of: chapter)
+        let seconds = min(max(chapterScrubSeconds, range.lowerBound), range.upperBound)
+        let targetMs = Int((seconds * 1000).rounded())
+        controller.seek(toMilliseconds: targetMs)
+        // Keep showing the chapter the seek lands in until the player reports
+        // the new position. Dragging to the very end lands in the next chapter.
+        let landed = chapters.firstIndex(where: { targetMs >= $0.start && targetMs < $0.end })
+        browse(to: landed ?? selectedChapterIndex)
     }
 
     // Before the audio asset loads (fresh launch, pre-resume) the player reports

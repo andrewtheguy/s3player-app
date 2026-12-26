@@ -1,0 +1,242 @@
+name: Release (Manual)
+
+# Builds the unsigned iOS archive, checks it, and attaches it and an unsigned
+# .ipa to a published GitHub release. Like the sibling repos (flextunnel-ios,
+# ezvpn-apple), the tag and title come from the version declared in project.yml
+# (MARKETING_VERSION / CURRENT_PROJECT_VERSION), a run aborts if that tag
+# already exists — so every release needs a version bump — and it is a real
+# release on main, a prerelease from any other branch.
+#
+# The artifacts are unsigned: nothing here holds a signing key. Sign the
+# archive with your own team to install it (xcodebuild -exportArchive on the
+# unzipped .xcarchive), or build a signed .ipa with
+# scripts/create-archive-ios.sh. The Mac app is not built here; build it with
+# scripts/create-archive-macos.sh.
+#
+# Manual only. This workflow can run on the self-hosted macvm runners, which
+# admit it by file and ref (this file on main); never give it a pull_request
+# or push trigger.
+on:
+  workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Runner for the macOS job: the self-hosted macvm runners, or GitHub's macos-latest when they are down or for a run from a branch other than main"
+        type: choice
+        options:
+          - macvm
+          - macos-latest
+        default: macvm
+
+permissions:
+  contents: write
+
+# One run at a time; a second dispatch queues instead of racing on the tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      build: ${{ steps.tag.outputs.build }}
+      release_tag: ${{ steps.tag.outputs.release_tag }}
+      release_title: ${{ steps.tag.outputs.release_title }}
+      is_prerelease: ${{ steps.tag.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Generate tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Tag and title come from the version declared in project.yml.
+          # Whether it is a prerelease depends only on the branch (anything
+          # but main).
+          versions="$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/p' project.yml | sort -u)"
+          builds="$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([0-9]+)"?.*/\1/p' project.yml | sort -u)"
+          [[ -n "$versions" && "$(wc -l <<<"$versions")" -eq 1 ]] || {
+            echo "::error::project.yml must declare exactly one MARKETING_VERSION (found: $(paste -sd" " - <<<"$versions"))"
+            exit 1
+          }
+          [[ -n "$builds" && "$(wc -l <<<"$builds")" -eq 1 ]] || {
+            echo "::error::project.yml must declare exactly one CURRENT_PROJECT_VERSION (found: $(paste -sd" " - <<<"$builds"))"
+            exit 1
+          }
+          # The app's version is a bundle version: numbers and dots only.
+          [[ "$versions" =~ ^[0-9]+(\.[0-9]+)*$ ]] || {
+            echo "::error::MARKETING_VERSION must be numbers and dots, got '$versions'"
+            exit 1
+          }
+          version="$versions"
+          {
+            echo "version=$version"
+            echo "build=$builds"
+            echo "release_tag=v$version"
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "release_title=Prerelease iOS v$version ($builds)"
+              echo "is_prerelease=true"
+            else
+              echo "release_title=Release iOS v$version ($builds)"
+              echo "is_prerelease=false"
+            fi
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Abort if tag already exists
+        run: |
+          if git ls-remote --tags origin "refs/tags/${{ steps.tag.outputs.release_tag }}" | grep -q .; then
+            echo "::error::Tag ${{ steps.tag.outputs.release_tag }} already exists on remote. Bump MARKETING_VERSION and CURRENT_PROJECT_VERSION in project.yml first."
+            exit 1
+          fi
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A draft release does not create the tag on the remote, so a draft
+          # left by a failed run with this version is the only thing that can
+          # collide here (a published tag is caught by the step above).
+          if gh release view "${{ steps.tag.outputs.release_tag }}" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx true; then
+            echo "Deleting stale draft release ${{ steps.tag.outputs.release_tag }}"
+            gh release delete "${{ steps.tag.outputs.release_tag }}" --yes
+          fi
+          args=()
+          if [ "${{ steps.tag.outputs.is_prerelease }}" = "true" ]; then
+            args+=(--prerelease)
+          else
+            # Generate notes against the previous *stable* release, not the latest prerelease.
+            prev_stable=$(gh release list --exclude-pre-releases --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty')
+            if [ -n "$prev_stable" ]; then
+              args+=(--notes-start-tag "$prev_stable")
+            fi
+          fi
+          gh release create "${{ steps.tag.outputs.release_tag }}" \
+            --draft \
+            ${args[@]+"${args[@]}"} \
+            --target "${{ github.sha }}" \
+            --title "${{ steps.tag.outputs.release_title }}" \
+            --generate-notes
+
+  build:
+    needs: setup
+    name: Build unsigned IPA and archive
+    runs-on: ${{ inputs.mac_runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Show build environment
+        run: |
+          uname -m
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        # Only when missing: a self-hosted runner's Homebrew is shared by its
+        # jobs, which must not upgrade a tool under each other.
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Build under the runner's temp dir
+        # Everything ci/ci.sh builds goes there instead of ./build/ci: the
+        # runner empties it after the job. (The runner context is not
+        # available in a job-level env block, hence a step.)
+        run: echo "S3PLAYER_CI_BUILD_DIR=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+
+      - name: Archive for iOS unsigned (Release) and check the bundle
+        # The same job CI runs: the release ships exactly what it checks (no
+        # signature or profile, the Release bundle id, background audio).
+        run: ci/ci.sh unsigned
+
+      - name: Package and verify unsigned artifacts
+        run: |
+          set -euo pipefail
+          archive_path="$S3PLAYER_CI_BUILD_DIR/s3player-app-ios-unsigned.xcarchive"
+          artifact_dir="$RUNNER_TEMP/s3player-app-artifacts"
+          app_path="$archive_path/Products/Applications/s3player-app.app"
+          package_root="$RUNNER_TEMP/s3player-app-ipa"
+
+          if [[ ! -d "$app_path" ]]; then
+            echo "::error::Archived app not found at $app_path"
+            exit 1
+          fi
+
+          # The release is tagged from project.yml; the app must carry the
+          # same version.
+          short="$(plutil -extract CFBundleShortVersionString raw -o - "$app_path/Info.plist")"
+          build="$(plutil -extract CFBundleVersion raw -o - "$app_path/Info.plist")"
+          if [[ "$short ($build)" != "${{ needs.setup.outputs.version }} (${{ needs.setup.outputs.build }})" ]]; then
+            echo "::error::The archived app reports version $short ($build), not ${{ needs.setup.outputs.version }} (${{ needs.setup.outputs.build }})"
+            exit 1
+          fi
+
+          rm -rf "$artifact_dir" "$package_root"
+          mkdir -p "$artifact_dir" "$package_root/Payload"
+          ditto --norsrc --noextattr --noqtn --noacl \
+            "$app_path" \
+            "$package_root/Payload/s3player-app.app"
+          ditto -c -k --keepParent \
+            --norsrc --noextattr --noqtn --noacl \
+            "$package_root/Payload" \
+            "$artifact_dir/s3player-app-unsigned.ipa"
+          ditto -c -k --keepParent \
+            --norsrc --noextattr --noqtn --noacl \
+            "$archive_path" \
+            "$artifact_dir/s3player-app-ios-unsigned.xcarchive.zip"
+
+          unzip -tq "$artifact_dir/s3player-app-unsigned.ipa"
+          unzip -tq "$artifact_dir/s3player-app-ios-unsigned.xcarchive.zip"
+
+          if unzip -Z1 "$artifact_dir/s3player-app-unsigned.ipa" \
+            | grep -Eq '(^|/)(__MACOSX|\._)'; then
+            echo "::error::The IPA contains unexpected macOS metadata"
+            exit 1
+          fi
+
+          (
+            cd "$artifact_dir"
+            shasum -a 256 \
+              s3player-app-unsigned.ipa \
+              s3player-app-ios-unsigned.xcarchive.zip \
+              > SHA256SUMS.txt
+          )
+
+      - name: Upload unsigned IPA and archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-ios
+          path: ${{ runner.temp }}/s3player-app-artifacts/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  publish-release:
+    needs: [setup, build]
+    if: always() && needs.setup.result == 'success' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: List release artifacts
+        run: ls -la artifacts/
+
+      - name: Upload artifacts to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "${{ needs.setup.outputs.release_tag }}" artifacts/* --clobber
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "${{ needs.setup.outputs.release_tag }}" --draft=false

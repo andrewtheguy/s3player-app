@@ -275,9 +275,8 @@ final class PlaybackController: ObservableObject {
 
     func seek(toMilliseconds ms: Int) {
         guard canControlPlayback else { return }
-        guard player.hasDuration, player.duration > 0 else { return }
-        let progress = Double(ms) / 1000.0 / player.duration
-        player.seek(to: min(max(progress, 0), 1))
+        guard player.hasDuration else { return }
+        player.seek(toSeconds: Double(ms) / 1000)
         Task { await saveProgressIfActive() }
     }
 
