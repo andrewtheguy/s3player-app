@@ -319,7 +319,7 @@ final class PlaybackController: ObservableObject {
             durationMs: durationMs,
             completed: true
         )
-        if succeeded || isOffline {
+        if succeeded || progressIsQueued {
             replayConfirmNeeded = true
         } else if sessionState == .active {
             loadError = "Couldn't mark this episode complete. Try again."
@@ -365,6 +365,9 @@ final class PlaybackController: ObservableObject {
             return false
         } catch APIError.unauthorized {
             auth.logout()
+            return false
+        } catch APIError.unsupportedAPIVersion {
+            auth.reportAPIVersionMismatch()
             return false
         } catch {
             return false
@@ -642,6 +645,8 @@ final class PlaybackController: ObservableObject {
             lastSavedPositionMs = positionMs
         } catch APIError.unauthorized {
             auth.logout()
+        } catch APIError.unsupportedAPIVersion {
+            auth.reportAPIVersionMismatch()
         } catch {
             // Transient: keep the existing prepared resume position.
         }
@@ -753,10 +758,31 @@ final class PlaybackController: ObservableObject {
                 completed: completed
             )
             return false
+        } catch APIError.unsupportedAPIVersion {
+            // The server no longer serves this build's API version, so no
+            // write can land until the app or the server is updated. Keep
+            // playing from the downloaded file, queue the position so it
+            // syncs after the update, and tell the user.
+            auth.reportAPIVersionMismatch()
+            loadError = "\(APIClient.unsupportedAPIVersionMessage) Progress is saved on this device only."
+            enqueuePendingProgress(
+                episodeId: episode.id,
+                positionMs: positionMs,
+                durationMs: durationMs,
+                completed: completed
+            )
+            return false
         } catch {
             // Transient non-transport: keep playing; the next tick or pause retries.
             return false
         }
+    }
+
+    /// True when a progress write that could not reach the server was queued
+    /// for a later flush instead: the device is offline, or the server no
+    /// longer serves this build's API version.
+    private var progressIsQueued: Bool {
+        isOffline || auth.apiVersionMismatch
     }
 
     private func enqueuePendingProgress(
@@ -819,13 +845,13 @@ final class PlaybackController: ObservableObject {
         )
         // Flip the replay-confirm gate when the completion is durably recorded:
         // - succeeded: server confirmed.
-        // - isOffline: snapshot was updated to completed=true and the entry is
-        //   queued for the next reconnect, so the user has logically finished
-        //   the episode — the gate should appear and prevent the next periodic
-        //   tick from un-completing it.
+        // - progressIsQueued: snapshot was updated to completed=true and the
+        //   entry is queued for the next successful save, so the user has
+        //   logically finished the episode — the gate should appear and
+        //   prevent the next periodic tick from un-completing it.
         // Real online failures (sessionDisplaced, non-transport errors) leave
-        // both succeeded=false and isOffline=false — surface the retry banner.
-        if succeeded || isOffline {
+        // both false — surface the retry banner.
+        if succeeded || progressIsQueued {
             replayConfirmNeeded = true
         } else if sessionState == .active {
             loadError = "Couldn't mark this episode complete. Tap play to retry."

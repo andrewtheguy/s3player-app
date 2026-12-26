@@ -147,7 +147,7 @@ The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom
 
 - **Home (`StationsView`)** — three sections, in order, hidden when empty:
   - **Continue listening** — incomplete episodes from `GET /api/v1/player/in-progress`, with a horizontal rail of cards showing show name, date, time slot, and a position/duration progress bar.
-  - **Recently played** — completed episodes from `GET /api/v1/player/recent`, with a "Played" badge.
+  - **Recently played** — completed episodes from `GET /api/v1/player/recent-completed`, with a "Played" badge.
   - **Stations** — list rows linking into the per-station show list.
   - Rails refresh whenever the home screen reappears (e.g. when popping back from the player); pull-to-refresh refreshes everything.
 - Drilling: `ShowsView` → `MonthsView` (year-grouped sections, months as `01`…`12`) → `EpisodesView` (rows with `yyyy-MM-dd` date + `HH:MM–HH:MM` time slot).
@@ -157,7 +157,7 @@ The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom
 ### Player
 
 - The episode details screen calls `GET /api/v1/shows/episodes/{id}` to show chapter metadata before playback starts.
-- Calls `GET /api/v1/shows/episodes/{id}/audio_url` for a presigned S3 URL and feeds it to `AVPlayer`.
+- Downloads the whole audio file from `GET /api/v1/shows/episodes/{id}/audio` (the server's stream proxy, with the bearer token) into the app's cache and plays the local copy with `AVPlayer`.
 - Reads `GET /api/v1/player/episodes/{id}/progress` on entry; if not completed, auto-seeks to the saved position.
 - Transport controls: `−15s` / Play-Pause / `+30s`, plus a draggable scrubber and elapsed-of-total time.
 - **Chapter view**, as on the website: when the episode has chapters the scrubber covers one chapter at a time — the slider runs from that chapter's start to its end, with the chapter's title under it. ◀ / ▶ step to the neighbouring chapters without seeking (the slider dims while the playhead is elsewhere; dragging it seeks into the chapter shown), and the scrubber follows playback from one chapter to the next. **Show full timeline** / **Show chapter view** switch between this and the whole-episode scrubber. Tapping a row in the chapter list seeks to that chapter.
@@ -168,10 +168,11 @@ The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom
 The backend allows exactly one active player session at a time. The app:
 
 - Mints a session token on first explicit Play (`POST /api/v1/player/session/claim`) and stores it in `UserDefaults`.
-- Sends `X-Player-Session: <token>` only on session-protected writes (`validate`, `progress`, `complete`).
+- Sends `X-Player-Session: <token>` only on session-protected writes (`validate`, and the `progress` `POST` and `DELETE`).
 - On app launch with a stored token, **blocks** the UI on a single `validate` call (8s timeout). On 409 the token is cleared silently; on transient/timeout the user gets a **Retry** / **Clear and Continue** screen; on 401 the bearer token is invalid and the user is logged out.
 - Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When the active `PlayerView` observes the token going to `nil`, it pauses and switches to **Take Over Playback**.
-- Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end also fires `POST /api/v1/player/episodes/{id}/complete`.
+- Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end, or **Mark as completed**, sends the same `POST /api/v1/player/episodes/{id}/progress` with `completed: true`.
+- If the server stops serving the app's API version mid-playback (410), playback continues from the downloaded file, a banner and the player report the version mismatch, and the position is queued on the device to sync once the versions match again.
 
 ## Architecture
 
@@ -185,7 +186,7 @@ The backend allows exactly one active player session at a time. The app:
 | `s3player-app/PlayerView.swift` | Per-episode UI, session state machine (`inactive` / `activating` / `active` / `displaced`), progress lifecycle. |
 | `s3player-app/AudioPlayerViewModel.swift` | `AVPlayer` wrapper: prepare/seek/skip, KVO, periodic time observer, MediaPlayer integration, remote command targets. |
 | `s3player-app/CatalogModels.swift` | `Decodable` schemas for the s3player API; `formatTimeSlot`. |
-| `s3player-app/APIClient.swift` | Bearer-authenticated REST client. Centralized header attachment; `X-Player-Session` is set in exactly one place, only on `validate`/`saveProgress`/`markComplete`. |
+| `s3player-app/APIClient.swift` | Bearer-authenticated REST client. Centralized header attachment; `X-Player-Session` is set in exactly one place, only on `validateSession`/`saveProgress`/`deleteProgress`. |
 | `Info.plist` (project root) | Adds `UIBackgroundModes = [audio]`; merged with auto-generated keys (`GENERATE_INFOPLIST_FILE = YES`). |
 | `project.yml` (project root) | XcodeGen spec the `.xcodeproj` is generated from: the target, its build settings, the per-configuration bundle id and icon, and the shared scheme. |
 
@@ -193,24 +194,28 @@ The backend allows exactly one active player session at a time. The app:
 
 All routes use `Authorization: Bearer <site-token>`. Session-protected routes additionally use `X-Player-Session: <player-token>`.
 
-The server serves one API version at a time and answers 410 for any other. The app speaks the version in `APIClient.apiBase` (`api/v1`), builds every request URL from it, and reports a 410 as an API version mismatch on the sign-in screen and wherever a request fails. When the server's version moves, change `apiBase` with it: the previous version stops working at once.
+The server serves one API version at a time and answers 410 for any other. The app speaks the version in `APIClient.apiBase` (`api/v1`), builds every request URL from it, and reports a 410 as an API version mismatch: on the sign-in screen, wherever a request fails on screen, and as a banner when a background request (session heartbeat, progress save) fails. When the server's version moves, change `apiBase` with it: the previous version stops working at once.
 
 | Method | Path | Notes |
 | --- | --- | --- |
 | `POST` | `/api/v1/auth/login` | Site password → bearer token. |
 | `GET` | `/api/v1/shows/stations` | Home stations list. |
 | `GET` | `/api/v1/shows/stations/{station}/shows` | Per-station shows. |
+| `GET` | `/api/v1/shows/favorites` | Favorite shows on the home screen. |
+| `POST` / `DELETE` | `/api/v1/shows/{show_id}/favorite` | Add or remove a favorite. |
+| `GET` | `/api/v1/shows/{show_id}/recent-episodes` | A favorite show's latest episodes. |
 | `GET` | `/api/v1/shows/{show_id}/months` | Year+month buckets (years derived client-side). |
 | `GET` | `/api/v1/shows/{show_id}/months/{year}/{month}/episodes` | Episodes in a month. |
 | `GET` | `/api/v1/shows/episodes/{id}` | Episode details + chapter metadata for the pre-play details screen. |
-| `GET` | `/api/v1/shows/episodes/{id}/audio_url` | Presigned S3 URL. |
+| `GET` | `/api/v1/shows/episodes/{id}/chapter_summaries` | Per-chapter summaries. |
+| `GET` | `/api/v1/shows/episodes/{id}/audio` | Audio file, downloaded whole before playback. |
 | `GET` | `/api/v1/player/episodes/{id}/progress` | Resume offset on entry. |
 | `POST` | `/api/v1/player/session/claim` | Take over the single active session. |
 | `POST` | `/api/v1/player/session/validate` | Detect displacement. Session-protected. |
-| `POST` | `/api/v1/player/episodes/{id}/progress` | Periodic + on pause/exit. Session-protected. |
-| `POST` | `/api/v1/player/episodes/{id}/complete` | On natural end-of-playback. Session-protected. |
+| `POST` | `/api/v1/player/episodes/{id}/progress` | Periodic + on pause/exit; `completed: true` on natural end or **Mark as completed**. Session-protected. |
+| `DELETE` | `/api/v1/player/episodes/{id}/progress` | Remove an episode from Continue listening. Session-protected. |
 | `GET` | `/api/v1/player/in-progress` | Continue-listening rail. |
-| `GET` | `/api/v1/player/recent` | Recently-played rail. |
+| `GET` | `/api/v1/player/recent-completed` | Recently-played rail. |
 
 ## Distribution
 

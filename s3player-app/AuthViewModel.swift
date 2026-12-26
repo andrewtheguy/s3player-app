@@ -19,6 +19,11 @@ final class AuthViewModel: ObservableObject {
     @Published private(set) var isValidatingPlayerSession = false
     @Published private(set) var playerSessionValidationError: String?
     @Published private(set) var playerSessionToken: String?
+    /// True once the server has answered 410 to a background request: it no
+    /// longer serves the API version this build speaks. Shown as a banner by
+    /// `ContentView`; cleared by a heartbeat that succeeds, a sign-in, or a
+    /// sign-out.
+    @Published private(set) var apiVersionMismatch = false
 
     private let defaults: UserDefaults
     private let session: URLSession
@@ -42,6 +47,12 @@ final class AuthViewModel: ObservableObject {
         } else {
             defaults.removeObject(forKey: Keys.playerSessionToken)
         }
+    }
+
+    /// Called by a request that fails in the background (heartbeat, progress
+    /// save), where no screen would otherwise show the error.
+    func reportAPIVersionMismatch() {
+        apiVersionMismatch = true
     }
 
     deinit {
@@ -119,6 +130,9 @@ final class AuthViewModel: ObservableObject {
         } catch APIError.unauthorized {
             logout()
             playerSessionValidationError = nil
+        } catch APIError.unsupportedAPIVersion {
+            reportAPIVersionMismatch()
+            playerSessionValidationError = APIClient.unsupportedAPIVersionMessage
         } catch {
             playerSessionValidationError = (error as? APIError)?.errorDescription
                 ?? error.localizedDescription
@@ -141,10 +155,15 @@ final class AuthViewModel: ObservableObject {
               let playerToken = playerSessionToken else { return }
         do {
             try await client.validateSession(playerToken: playerToken)
+            apiVersionMismatch = false
         } catch APIError.sessionDisplaced {
             setPlayerSessionToken(nil)
         } catch APIError.unauthorized {
             logout()
+        } catch APIError.unsupportedAPIVersion {
+            // Not transient: every request fails until the app or the server
+            // is updated, so tell the user instead of retrying silently.
+            reportAPIVersionMismatch()
         } catch {
             // Transient: keep token; the next tick retries.
         }
@@ -210,11 +229,13 @@ final class AuthViewModel: ObservableObject {
         setPlayerSessionToken(nil)
         passwordText = ""
         errorMessage = nil
+        apiVersionMismatch = false
     }
 
     private func persist(host: String, token: String) {
         self.host = host
         self.token = token
+        apiVersionMismatch = false
         defaults.set(host, forKey: Keys.host)
         defaults.set(token, forKey: Keys.token)
     }
