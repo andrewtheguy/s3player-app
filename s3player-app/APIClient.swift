@@ -286,7 +286,7 @@ struct APIClient {
         case 400:
             // The server uses 400 for nothing else; malformed input is 422.
             // Handled here, once, for every request: the session ends.
-            await auth.endSessionForUnsupportedAPIVersion()
+            auth.endSessionForUnsupportedAPIVersion()
             throw APIError.unsupportedAPIVersion
         case 401:
             throw APIError.unauthorized
