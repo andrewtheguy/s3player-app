@@ -51,6 +51,7 @@ struct APIClient {
 
     let host: URL
     let token: String
+    private let auth: AuthViewModel
     var session: URLSession = .shared
     var decoder: JSONDecoder = CatalogDecoder.make()
 
@@ -69,12 +70,7 @@ struct APIClient {
         }
         self.host = url
         self.token = token
-    }
-
-    init(host: URL, token: String, session: URLSession = .shared) {
-        self.host = host
-        self.token = token
-        self.session = session
+        self.auth = auth
     }
 
     func listStations() async throws -> StationsResponse {
@@ -289,6 +285,8 @@ struct APIClient {
             }
         case 400:
             // The server uses 400 for nothing else; malformed input is 422.
+            // Handled here, once, for every request: the session ends.
+            await auth.endSessionForUnsupportedAPIVersion()
             throw APIError.unsupportedAPIVersion
         case 401:
             throw APIError.unauthorized

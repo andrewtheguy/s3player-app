@@ -74,15 +74,6 @@ struct ContentView: View {
             NavigationStack(path: $navigation.path) {
                 StationsView(auth: auth)
             }
-            if auth.apiVersionMismatch {
-                Label(APIClient.unsupportedAPIVersionMessage, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.red)
-            }
             MiniNowPlayingBar(controller: playback)
         }
         .environmentObject(playback)

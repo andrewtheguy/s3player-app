@@ -172,15 +172,14 @@ The backend allows exactly one active player session at a time. The app:
 - On app launch with a stored token, **blocks** the UI on a single `validate` call (8s timeout). On 409 the token is cleared silently; on transient/timeout the user gets a **Retry** / **Clear and Continue** screen; on 401 the bearer token is invalid and the user is logged out.
 - Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When `PlaybackController` observes the token going to `nil`, it pauses and the player offers **Take Over**.
 - Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end, or **Mark as completed**, sends the same `POST /api/v1/player/episodes/{id}/progress` with `completed: true`.
-- If the server stops serving the app's API version mid-playback (400), playback continues from the downloaded file and a banner on the main screen reports the version mismatch; it clears on the next heartbeat that succeeds. Known limitations: progress made while the versions differ is not synced to the server, and the banner is not shown inside the expanded player.
 
 ## Architecture
 
 The app is a single SwiftUI target with no third-party dependencies. Its parts, by responsibility:
 
 - **App entry** — picks the sign-in screen, the launch-time session validation screen, or the main UI from `AuthViewModel` state.
-- **`AuthViewModel`** — owns the host, the bearer token, and the player session token (all in `UserDefaults`); runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; holds the API version mismatch flag.
-- **`APIClient`** — the only place that builds API URLs and attaches headers. Every URL is derived from `apiBase`; `X-Player-Session` is sent only on the session-protected calls. HTTP statuses map to typed `APIError` cases.
+- **`AuthViewModel`** — owns the host, the bearer token, and the player session token (all in `UserDefaults`); runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; ends the session on sign-out, on a 401, and on an API version mismatch.
+- **`APIClient`** — the only place that builds API URLs and attaches headers. Every URL is derived from `apiBase`; `X-Player-Session` is sent only on the session-protected calls. HTTP statuses map to typed `APIError` cases, and a 400 ends the session there, for every caller.
 - **Browse views** — one view per level of Stations → Shows → Months → Episodes → Episode details, plus the home rails. Each loads its own data through `APIClient`.
 - **`PlaybackController`** — one instance for the whole app. Owns the current episode, the session state machine (`inactive` / `activating` / `active` / `displaced`), the download-then-play sequence, the progress lifecycle, and the on-disk snapshot and pending-progress queue that back offline use.
 - **`AudioDownloader`** — downloads an episode's file into the app's cache with the bearer token.
@@ -191,7 +190,7 @@ The app is a single SwiftUI target with no third-party dependencies. Its parts, 
 
 All routes use `Authorization: Bearer <site-token>`. Session-protected routes additionally use `X-Player-Session: <player-token>`.
 
-The server serves one API version at a time and answers 400 for any other. The app speaks the version in `APIClient.apiBase` (`api/v1`), builds every request URL from it, and reports a 400 as an API version mismatch: on the sign-in screen, wherever a request fails on screen, and as a banner when a background request (session heartbeat, progress save) fails. When the server's version moves, change `apiBase` with it: the previous version stops working at once.
+The server serves one API version at a time and answers 400 for any other. The app speaks the version in `APIClient.apiBase` (`api/v1`), builds every request URL from it, and treats a 400 from any request as an API version mismatch. A mismatch is not a temporary failure: it lasts until the app or the server is updated. So the app does not try to recover. `APIClient` ends the session on the spot, exactly like a sign-out (playback stops; the saved playback snapshot, the queued progress and the downloaded audio are cleared), and the sign-in screen says that the app and the server use different API versions. Sign in again once they match. When the server's version moves, change `apiBase` with it: the previous version stops working at once.
 
 | Method | Path | Notes |
 | --- | --- | --- |

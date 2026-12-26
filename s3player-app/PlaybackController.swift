@@ -368,9 +368,6 @@ final class PlaybackController: ObservableObject {
         } catch APIError.unauthorized {
             auth.logout()
             return false
-        } catch APIError.unsupportedAPIVersion {
-            auth.reportAPIVersionMismatch()
-            return false
         } catch {
             return false
         }
@@ -446,6 +443,10 @@ final class PlaybackController: ObservableObject {
             isOffline = false
         } catch APIError.unauthorized {
             auth.logout()
+            phase = .idle
+            return
+        } catch APIError.unsupportedAPIVersion {
+            // APIClient has already ended the session.
             phase = .idle
             return
         } catch APIError.transport {
@@ -647,8 +648,6 @@ final class PlaybackController: ObservableObject {
             lastSavedPositionMs = positionMs
         } catch APIError.unauthorized {
             auth.logout()
-        } catch APIError.unsupportedAPIVersion {
-            auth.reportAPIVersionMismatch()
         } catch {
             // Transient: keep the existing prepared resume position.
         }
@@ -762,12 +761,6 @@ final class PlaybackController: ObservableObject {
                 completed: completed
             )
             return false
-        } catch APIError.unsupportedAPIVersion {
-            // Not transient: no write lands until the app or the server is
-            // updated. Report it and keep playing. The write is not queued:
-            // progress made from here on is not synced to the server.
-            auth.reportAPIVersionMismatch()
-            return false
         } catch {
             // Transient non-transport: keep playing; the next tick or pause retries.
             return false
@@ -792,7 +785,11 @@ final class PlaybackController: ObservableObject {
     /// A write the server accepted supersedes anything queued for the same
     /// episode before it was sent: flushing that entry afterwards would move
     /// the server back to the older position, or undo a completion. An entry
-    /// queued while the write was in flight is newer and stays.
+    /// queued while the write was in flight stays.
+    ///
+    /// Known limitation: an entry is dated when its write fails, not when the
+    /// write was made. An older write that is still in flight and fails after
+    /// a newer one was sent therefore survives and is flushed later.
     private func discardSupersededPendingProgress(episodeId: Int, sentAt: Date) {
         pendingProgressStore?.remove(episodeId: episodeId, recordedAtOrBefore: sentAt)
     }
