@@ -28,6 +28,7 @@ struct LoginView: View {
                             .foregroundStyle(.red)
                     }
                     signInButton
+                    AppVersionFooter()
                 }
                 .frame(maxWidth: 480, alignment: .leading)
                 .padding(24)

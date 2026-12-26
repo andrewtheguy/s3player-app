@@ -124,11 +124,22 @@ Versions are `0.0.N` with build number `N`, as in the sibling repos. To release:
    gh workflow run release.yml -f mac_runner=macos-latest
    ```
 
-It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt` — the same archive the `unsigned` CI job builds and checks. Nothing in it is signed: sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)). The Mac app is not part of a release; build it with `scripts/create-archive-macos.sh`.
+It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa`, the unsigned Mac app (`s3player-app-macos-unsigned.zip`) and their `SHA256SUMS.txt` — what the `unsigned` and `macos` CI jobs build and check. Nothing in it is signed.
+
+- **iOS:** sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)).
+- **macOS:** the zip holds a universal `s3player-app.app` (Apple Silicon and Intel). macOS refuses to open an unsigned app that was downloaded ("s3player-app" Not Opened), so remove the quarantine flag once after unzipping, then open it as usual:
+
+  ```sh
+  xattr -dr com.apple.quarantine s3player-app.app
+  ```
+
+  To build it yourself instead, use `scripts/create-archive-macos.sh`.
 
 ## Sign-in
 
 The first screen asks for **Host** and **Password**. Host is the backend base URL (e.g. `https://s3player.local.168234.xyz`); password is the site password configured on the server. The bearer token returned by `POST /api/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign Out** in the home toolbar clears it.
+
+The app's version and build number (`Version 0.0.1 (1)`) are shown at the bottom of the sign-in screen and at the end of the home list.
 
 ## Features
 
