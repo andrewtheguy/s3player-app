@@ -112,6 +112,20 @@ gh workflow run ci.yml --ref <branch> -f mac_runner=macos-latest
 
 `mac_runner` is `macvm` by default (the self-hosted Macs, which only take this workflow's runs from `main`); pick `macos-latest` for a run from another branch or when they are down. `smoke` stays local: it leaves a booted simulator with the app installed, which a shared runner must not keep.
 
+## Releases
+
+Versions are `0.0.N` with build number `N`, as in the sibling repos. To release:
+
+1. Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `project.yml` together (`0.0.2` / `2`, and so on) and merge that to `main`.
+2. Run the **Release (Manual)** workflow (`.github/workflows/release.yml`):
+
+   ```sh
+   gh workflow run release.yml                         # on main, self-hosted macvm runners
+   gh workflow run release.yml -f mac_runner=macos-latest
+   ```
+
+It tags `v<MARKETING_VERSION>` from `project.yml` and stops if that tag already exists, so every release needs a bump. From `main` it publishes a release; from any other branch (`--ref <branch> -f mac_runner=macos-latest`) a prerelease. The release carries the unsigned iOS archive (`s3player-app-ios-unsigned.xcarchive.zip`), an unsigned `.ipa` and their `SHA256SUMS.txt` — the same archive the `unsigned` CI job builds and checks. Nothing in it is signed: sign the archive with your own team to install it, or build a signed `.ipa` with `scripts/create-archive-ios.sh` (see [Distribution](#distribution)). The Mac app is not part of a release; build it with `scripts/create-archive-macos.sh`.
+
 ## Sign-in
 
 The first screen asks for **Host** and **Password**. Host is the backend base URL (e.g. `https://s3player.local.168234.xyz`); password is the site password configured on the server. The bearer token returned by `POST /api/auth/login` is stored in `UserDefaults` and reused on subsequent launches. **Sign Out** in the home toolbar clears it.
