@@ -399,7 +399,11 @@ final class PlaybackController: ObservableObject {
             let positionMs = max(0, Int(player.elapsedTime * 1000))
             let durationMs = player.hasDuration ? Int(player.duration * 1000) : nil
             stopPlayerForEpisodeSwap()
-            await saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)
+            // A completed episode keeps its completion: this write carries
+            // completed=false and would put it back in Continue listening.
+            if !replayConfirmNeeded {
+                await saveProgress(positionMs: positionMs, durationMs: durationMs, completed: false)
+            }
             if Task.isCancelled { return }
         }
 
