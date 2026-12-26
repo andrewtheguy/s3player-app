@@ -37,7 +37,7 @@ enum APIError: Error, LocalizedError {
 
 struct APIClient {
     // The one API version this app speaks. The server serves a single version
-    // and answers 410 for any other, so this moves in step with API_PREFIX in
+    // and answers 400 for any other, so this moves in step with API_PREFIX in
     // ../s3player/src/server.rs.
     static let apiBase = "api/v1"
 
@@ -287,14 +287,15 @@ struct APIClient {
             } catch let error as DecodingError {
                 throw APIError.decoding(error)
             }
+        case 400:
+            // The server uses 400 for nothing else; malformed input is 422.
+            throw APIError.unsupportedAPIVersion
         case 401:
             throw APIError.unauthorized
         case 404:
             throw APIError.notFound
         case 409:
             throw APIError.sessionDisplaced
-        case 410:
-            throw APIError.unsupportedAPIVersion
         case 502:
             throw APIError.upstreamFailure
         default:

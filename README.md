@@ -172,7 +172,7 @@ The backend allows exactly one active player session at a time. The app:
 - On app launch with a stored token, **blocks** the UI on a single `validate` call (8s timeout). On 409 the token is cleared silently; on transient/timeout the user gets a **Retry** / **Clear and Continue** screen; on 401 the bearer token is invalid and the user is logged out.
 - Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When `PlaybackController` observes the token going to `nil`, it pauses and the player offers **Take Over**.
 - Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end, or **Mark as completed**, sends the same `POST /api/v1/player/episodes/{id}/progress` with `completed: true`.
-- If the server stops serving the app's API version mid-playback (410), playback continues from the downloaded file and a banner on the main screen reports the version mismatch; it clears on the next heartbeat that succeeds. Known limitations: progress made while the versions differ is not synced to the server, and the banner is not shown inside the expanded player.
+- If the server stops serving the app's API version mid-playback (400), playback continues from the downloaded file and a banner on the main screen reports the version mismatch; it clears on the next heartbeat that succeeds. Known limitations: progress made while the versions differ is not synced to the server, and the banner is not shown inside the expanded player.
 
 ## Architecture
 
@@ -191,7 +191,7 @@ The app is a single SwiftUI target with no third-party dependencies. Its parts, 
 
 All routes use `Authorization: Bearer <site-token>`. Session-protected routes additionally use `X-Player-Session: <player-token>`.
 
-The server serves one API version at a time and answers 410 for any other. The app speaks the version in `APIClient.apiBase` (`api/v1`), builds every request URL from it, and reports a 410 as an API version mismatch: on the sign-in screen, wherever a request fails on screen, and as a banner when a background request (session heartbeat, progress save) fails. When the server's version moves, change `apiBase` with it: the previous version stops working at once.
+The server serves one API version at a time and answers 400 for any other. The app speaks the version in `APIClient.apiBase` (`api/v1`), builds every request URL from it, and reports a 400 as an API version mismatch: on the sign-in screen, wherever a request fails on screen, and as a banner when a background request (session heartbeat, progress save) fails. When the server's version moves, change `apiBase` with it: the previous version stops working at once.
 
 | Method | Path | Notes |
 | --- | --- | --- |

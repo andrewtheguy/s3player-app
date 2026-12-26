@@ -19,7 +19,7 @@ final class AuthViewModel: ObservableObject {
     @Published private(set) var isValidatingPlayerSession = false
     @Published private(set) var playerSessionValidationError: String?
     @Published private(set) var playerSessionToken: String?
-    /// True once the server has answered 410 to a background request: it no
+    /// True once the server has answered 400 to a background request: it no
     /// longer serves the API version this build speaks. Shown as a banner by
     /// `ContentView`; cleared by a heartbeat that succeeds, a sign-in, or a
     /// sign-out.
@@ -211,7 +211,7 @@ final class AuthViewModel: ObservableObject {
                 passwordText = ""
             case 401:
                 errorMessage = "Incorrect password."
-            case 410:
+            case 400:
                 errorMessage = APIClient.unsupportedAPIVersionMessage
             case 422:
                 errorMessage = "Invalid login request."
