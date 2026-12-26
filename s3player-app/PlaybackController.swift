@@ -350,6 +350,7 @@ final class PlaybackController: ObservableObject {
 
         guard let client = APIClient(auth: auth),
               let token = auth.playerSessionToken else { return false }
+        let sentAt = Date()
         do {
             try await client.saveProgress(
                 episodeId: episodeId,
@@ -358,6 +359,7 @@ final class PlaybackController: ObservableObject {
                 durationMs: durationMs,
                 completed: true
             )
+            discardSupersededPendingProgress(episodeId: episodeId, sentAt: sentAt)
             completionTick &+= 1
             return true
         } catch APIError.sessionDisplaced {
@@ -726,6 +728,7 @@ final class PlaybackController: ObservableObject {
             return false
         }
 
+        let sentAt = Date()
         do {
             try await client.saveProgress(
                 episodeId: episode.id,
@@ -734,6 +737,7 @@ final class PlaybackController: ObservableObject {
                 durationMs: durationMs,
                 completed: completed
             )
+            discardSupersededPendingProgress(episodeId: episode.id, sentAt: sentAt)
             lastSavedPositionMs = positionMs
             isOffline = false
             if completed { completionTick &+= 1 }
@@ -785,16 +789,18 @@ final class PlaybackController: ObservableObject {
         ))
     }
 
+    /// A write the server accepted supersedes anything queued for the same
+    /// episode before it was sent: flushing that entry afterwards would move
+    /// the server back to the older position, or undo a completion. An entry
+    /// queued while the write was in flight is newer and stays.
+    private func discardSupersededPendingProgress(episodeId: Int, sentAt: Date) {
+        pendingProgressStore?.remove(episodeId: episodeId, recordedAtOrBefore: sentAt)
+    }
+
     private func flushPendingProgress(client: APIClient, playerToken: String) async {
         guard let store = pendingProgressStore else { return }
         let pending = store.snapshotForFlush()
         for entry in pending {
-            // Skip the entry that matches the just-sent write — it would be a
-            // no-op duplicate and the call site already cleared lastSavedPositionMs.
-            if entry.episodeId == currentEpisode?.id, entry.positionMs == lastSavedPositionMs {
-                store.remove(episodeId: entry.episodeId, recordedAtOrBefore: entry.recordedAt)
-                continue
-            }
             do {
                 try await client.saveProgress(
                     episodeId: entry.episodeId,
