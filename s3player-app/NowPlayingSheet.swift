@@ -554,7 +554,12 @@ struct NowPlayingSheet: View {
                     in: range,
                     onEditingChanged: { editing in
                         isScrubbing = editing
-                        if !editing {
+                        if editing {
+                            // Pin this chapter for the drag: if playback
+                            // crosses into the next one meanwhile, the slider
+                            // must not switch to it under the user's finger.
+                            browsedChapterIndex = index
+                        } else {
                             commitChapterScrub(in: chapter)
                         }
                     }
