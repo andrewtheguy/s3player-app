@@ -1,17 +1,18 @@
 name: Release (Manual)
 
-# Builds the unsigned iOS archive, checks it, and attaches it and an unsigned
-# .ipa to a published GitHub release. Like the sibling repos (flextunnel-ios,
-# ezvpn-apple), the tag and title come from the version declared in project.yml
+# Builds the unsigned iOS archive and the unsigned Mac app, checks them, and
+# attaches them and an unsigned .ipa to a published GitHub release. Like the
+# sibling repos (flextunnel-ios, ezvpn-apple), the tag and title come from the
+# version declared in project.yml
 # (MARKETING_VERSION / CURRENT_PROJECT_VERSION), a run aborts if that tag
 # already exists — so every release needs a version bump — and it is a real
 # release on main, a prerelease from any other branch.
 #
-# The artifacts are unsigned: nothing here holds a signing key. Sign the
+# The artifacts are unsigned: nothing here holds a signing key. Sign the iOS
 # archive with your own team to install it (xcodebuild -exportArchive on the
 # unzipped .xcarchive), or build a signed .ipa with
-# scripts/create-archive-ios.sh. The Mac app is not built here; build it with
-# scripts/create-archive-macos.sh.
+# scripts/create-archive-ios.sh. The Mac app runs as it is, once the
+# quarantine flag a download carries is removed (see README.md, Releases).
 #
 # Manual only. This workflow can run on the self-hosted macvm runners, which
 # admit it by file and ref (this file on main); never give it a pull_request
@@ -77,10 +78,10 @@ jobs:
             echo "build=$builds"
             echo "release_tag=v$version"
             if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-              echo "release_title=Prerelease iOS v$version ($builds)"
+              echo "release_title=Prerelease v$version ($builds)"
               echo "is_prerelease=true"
             else
-              echo "release_title=Release iOS v$version ($builds)"
+              echo "release_title=Release v$version ($builds)"
               echo "is_prerelease=false"
             fi
           } >> "$GITHUB_OUTPUT"
@@ -123,7 +124,7 @@ jobs:
 
   build:
     needs: setup
-    name: Build unsigned IPA and archive
+    name: Build unsigned iOS archive, IPA and Mac app
     runs-on: ${{ inputs.mac_runner }}
     timeout-minutes: 30
     steps:
@@ -152,25 +153,39 @@ jobs:
         # signature or profile, the Release bundle id, background audio).
         run: ci/ci.sh unsigned
 
+      - name: Build the Mac app unsigned (Release)
+        # Also the job CI runs: a universal build with code signing off.
+        run: ci/ci.sh macos
+
       - name: Package and verify unsigned artifacts
         run: |
           set -euo pipefail
           archive_path="$S3PLAYER_CI_BUILD_DIR/s3player-app-ios-unsigned.xcarchive"
           artifact_dir="$RUNNER_TEMP/s3player-app-artifacts"
           app_path="$archive_path/Products/Applications/s3player-app.app"
+          mac_app_path="$S3PLAYER_CI_BUILD_DIR/DerivedData-macos/Build/Products/Release/s3player-app.app"
           package_root="$RUNNER_TEMP/s3player-app-ipa"
 
-          if [[ ! -d "$app_path" ]]; then
-            echo "::error::Archived app not found at $app_path"
-            exit 1
-          fi
+          # The release is tagged from project.yml; both apps must carry the
+          # same version. (A Mac bundle keeps its Info.plist under Contents.)
+          expected="${{ needs.setup.outputs.version }} (${{ needs.setup.outputs.build }})"
+          for plist in "$app_path/Info.plist" "$mac_app_path/Contents/Info.plist"; do
+            if [[ ! -f "$plist" ]]; then
+              echo "::error::Built app not found: no $plist"
+              exit 1
+            fi
+            short="$(plutil -extract CFBundleShortVersionString raw -o - "$plist")"
+            build="$(plutil -extract CFBundleVersion raw -o - "$plist")"
+            if [[ "$short ($build)" != "$expected" ]]; then
+              echo "::error::$plist reports version $short ($build), not $expected"
+              exit 1
+            fi
+          done
 
-          # The release is tagged from project.yml; the app must carry the
-          # same version.
-          short="$(plutil -extract CFBundleShortVersionString raw -o - "$app_path/Info.plist")"
-          build="$(plutil -extract CFBundleVersion raw -o - "$app_path/Info.plist")"
-          if [[ "$short ($build)" != "${{ needs.setup.outputs.version }} (${{ needs.setup.outputs.build }})" ]]; then
-            echo "::error::The archived app reports version $short ($build), not ${{ needs.setup.outputs.version }} (${{ needs.setup.outputs.build }})"
+          # Universal, so the one download runs on Apple Silicon and Intel.
+          mac_archs="$(lipo -archs "$mac_app_path/Contents/MacOS/s3player-app")"
+          if [[ " $mac_archs " != *" arm64 "* || " $mac_archs " != *" x86_64 "* ]]; then
+            echo "::error::The Mac app is not universal (found: $mac_archs)"
             exit 1
           fi
 
@@ -187,9 +202,14 @@ jobs:
             --norsrc --noextattr --noqtn --noacl \
             "$archive_path" \
             "$artifact_dir/s3player-app-ios-unsigned.xcarchive.zip"
+          ditto -c -k --keepParent \
+            --norsrc --noextattr --noqtn --noacl \
+            "$mac_app_path" \
+            "$artifact_dir/s3player-app-macos-unsigned.zip"
 
           unzip -tq "$artifact_dir/s3player-app-unsigned.ipa"
           unzip -tq "$artifact_dir/s3player-app-ios-unsigned.xcarchive.zip"
+          unzip -tq "$artifact_dir/s3player-app-macos-unsigned.zip"
 
           if unzip -Z1 "$artifact_dir/s3player-app-unsigned.ipa" \
             | grep -Eq '(^|/)(__MACOSX|\._)'; then
@@ -202,13 +222,14 @@ jobs:
             shasum -a 256 \
               s3player-app-unsigned.ipa \
               s3player-app-ios-unsigned.xcarchive.zip \
+              s3player-app-macos-unsigned.zip \
               > SHA256SUMS.txt
           )
 
-      - name: Upload unsigned IPA and archive
+      - name: Upload unsigned artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: release-ios
+          name: release-unsigned
           path: ${{ runner.temp }}/s3player-app-artifacts/
           if-no-files-found: error
           retention-days: 30
