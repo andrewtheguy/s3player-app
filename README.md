@@ -170,25 +170,22 @@ The backend allows exactly one active player session at a time. The app:
 - Mints a session token on first explicit Play (`POST /api/v1/player/session/claim`) and stores it in `UserDefaults`.
 - Sends `X-Player-Session: <token>` only on session-protected writes (`validate`, and the `progress` `POST` and `DELETE`).
 - On app launch with a stored token, **blocks** the UI on a single `validate` call (8s timeout). On 409 the token is cleared silently; on transient/timeout the user gets a **Retry** / **Clear and Continue** screen; on 401 the bearer token is invalid and the user is logged out.
-- Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When the active `PlayerView` observes the token going to `nil`, it pauses and switches to **Take Over Playback**.
+- Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When `PlaybackController` observes the token going to `nil`, it pauses and the player offers **Take Over**.
 - Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end, or **Mark as completed**, sends the same `POST /api/v1/player/episodes/{id}/progress` with `completed: true`.
 - If the server stops serving the app's API version mid-playback (410), playback continues from the downloaded file, a banner and the player report the version mismatch, and the position is queued on the device to sync once the versions match again.
 
 ## Architecture
 
-| File | Role |
-| --- | --- |
-| `s3player-app/s3player_appApp.swift` | App entry. Picks `LoginView` / `SessionValidationView` / `ContentView` based on `AuthViewModel` state. |
-| `s3player-app/AuthViewModel.swift` | Bearer token + player session token storage; launch-time validation with timeout + retry/clear UI; 30s heartbeat. |
-| `s3player-app/LoginView.swift` | Host + password form, `POST /api/v1/auth/login`. |
-| `s3player-app/ContentView.swift` | Root `NavigationStack`. Single `EpisodeRouteKey` destination. |
-| `s3player-app/BrowseViews.swift` | `StationsView` (with rails), `ShowsView`, `MonthsView`, `EpisodesView`, `EpisodeDetailView`, `RecentRail`, `RecentCard`. |
-| `s3player-app/PlayerView.swift` | Per-episode UI, session state machine (`inactive` / `activating` / `active` / `displaced`), progress lifecycle. |
-| `s3player-app/AudioPlayerViewModel.swift` | `AVPlayer` wrapper: prepare/seek/skip, KVO, periodic time observer, MediaPlayer integration, remote command targets. |
-| `s3player-app/CatalogModels.swift` | `Decodable` schemas for the s3player API; `formatTimeSlot`. |
-| `s3player-app/APIClient.swift` | Bearer-authenticated REST client. Centralized header attachment; `X-Player-Session` is set in exactly one place, only on `validateSession`/`saveProgress`/`deleteProgress`. |
-| `Info.plist` (project root) | Adds `UIBackgroundModes = [audio]`; merged with auto-generated keys (`GENERATE_INFOPLIST_FILE = YES`). |
-| `project.yml` (project root) | XcodeGen spec the `.xcodeproj` is generated from: the target, its build settings, the per-configuration bundle id and icon, and the shared scheme. |
+The app is a single SwiftUI target with no third-party dependencies. Its parts, by responsibility:
+
+- **App entry** — picks the sign-in screen, the launch-time session validation screen, or the main UI from `AuthViewModel` state.
+- **`AuthViewModel`** — owns the host, the bearer token, and the player session token (all in `UserDefaults`); runs sign-in, the launch-time validation with its timeout and retry/clear choice, and the 30s heartbeat; holds the API version mismatch flag.
+- **`APIClient`** — the only place that builds API URLs and attaches headers. Every URL is derived from `apiBase`; `X-Player-Session` is sent only on the session-protected calls. HTTP statuses map to typed `APIError` cases.
+- **Browse views** — one view per level of Stations → Shows → Months → Episodes → Episode details, plus the home rails. Each loads its own data through `APIClient`.
+- **`PlaybackController`** — one instance for the whole app. Owns the current episode, the session state machine (`inactive` / `activating` / `active` / `displaced`), the download-then-play sequence, the progress lifecycle, and the on-disk snapshot and pending-progress queue that back offline use.
+- **`AudioDownloader`** — downloads an episode's file into the app's cache with the bearer token.
+- **`AudioPlayerViewModel`** — the `AVPlayer` wrapper: prepare/seek/skip, time observation, and the lock-screen / Control Center metadata and remote commands.
+- **Now Playing UI** — a mini bar above every screen and a full-screen sheet, both driven by `PlaybackController`.
 
 ## API touched
 
