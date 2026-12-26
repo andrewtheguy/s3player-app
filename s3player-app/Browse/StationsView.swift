@@ -63,6 +63,12 @@ struct StationsView: View {
             Section("Stations") {
                 stationsSectionContent
             }
+
+            Section {
+                AppVersionFooter()
+            }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
         .navigationTitle("Stations")
         .task {
