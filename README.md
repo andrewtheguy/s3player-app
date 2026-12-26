@@ -172,7 +172,7 @@ The backend allows exactly one active player session at a time. The app:
 - On app launch with a stored token, **blocks** the UI on a single `validate` call (8s timeout). On 409 the token is cleared silently; on transient/timeout the user gets a **Retry** / **Clear and Continue** screen; on 401 the bearer token is invalid and the user is logged out.
 - Once authenticated, a 30s background heartbeat re-validates so a displacement caused by another device propagates without user interaction. When `PlaybackController` observes the token going to `nil`, it pauses and the player offers **Take Over**.
 - Periodic 5s `progress` writes during playback, plus on pause / scrubber drag-end / view exit / natural end. A natural end, or **Mark as completed**, sends the same `POST /api/v1/player/episodes/{id}/progress` with `completed: true`.
-- If the server stops serving the app's API version mid-playback (410), playback continues from the downloaded file, a banner and the player report the version mismatch, and the position is queued on the device to sync once the versions match again.
+- If the server stops serving the app's API version mid-playback (410), playback continues from the downloaded file and a banner on the main screen reports the version mismatch; it clears on the next heartbeat that succeeds. Known limitations: progress made while the versions differ is not synced to the server, and the banner is not shown inside the expanded player.
 
 ## Architecture
 
