@@ -119,6 +119,9 @@ final class AuthViewModel: ObservableObject {
         } catch APIError.unauthorized {
             logout()
             playerSessionValidationError = nil
+        } catch APIError.unsupportedAPIVersion {
+            // APIClient has already ended the session.
+            playerSessionValidationError = nil
         } catch {
             playerSessionValidationError = (error as? APIError)?.errorDescription
                 ?? error.localizedDescription
@@ -171,7 +174,7 @@ final class AuthViewModel: ObservableObject {
         errorMessage = nil
         defer { isLoggingIn = false }
 
-        let url = baseURL.appendingPathComponent("api/auth/login")
+        let url = APIClient.apiURL(host: baseURL, path: "auth/login")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -192,6 +195,8 @@ final class AuthViewModel: ObservableObject {
                 passwordText = ""
             case 401:
                 errorMessage = "Incorrect password."
+            case 400:
+                errorMessage = APIClient.unsupportedAPIVersionMessage
             case 422:
                 errorMessage = "Invalid login request."
             default:
@@ -208,6 +213,15 @@ final class AuthViewModel: ObservableObject {
         setPlayerSessionToken(nil)
         passwordText = ""
         errorMessage = nil
+    }
+
+    /// The server answered 400: it does not serve the API version this build
+    /// speaks. That is not transient. It only changes when the app or the
+    /// server is updated, so the session ends here and the sign-in screen says
+    /// why. Nothing is kept to resume from.
+    func endSessionForUnsupportedAPIVersion() {
+        logout()
+        errorMessage = APIClient.unsupportedAPIVersionMessage
     }
 
     private func persist(host: String, token: String) {

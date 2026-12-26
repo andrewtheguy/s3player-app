@@ -12,6 +12,7 @@ enum APIError: Error, LocalizedError {
     case unauthorized
     case sessionDisplaced
     case notFound
+    case unsupportedAPIVersion
     case upstreamFailure
     case http(Int)
     case transport(URLError)
@@ -24,6 +25,7 @@ enum APIError: Error, LocalizedError {
         case .unauthorized: return "Session expired. Please sign in again."
         case .sessionDisplaced: return "Another device took over playback."
         case .notFound: return "Not found."
+        case .unsupportedAPIVersion: return APIClient.unsupportedAPIVersionMessage
         case .upstreamFailure: return "Upstream service is unavailable."
         case .http(let code): return "Request failed (HTTP \(code))."
         case .transport(let error): return error.localizedDescription
@@ -34,12 +36,26 @@ enum APIError: Error, LocalizedError {
 }
 
 struct APIClient {
+    // The one API version this app speaks. The server serves a single version
+    // and answers 400 for any other, so this moves in step with API_PREFIX in
+    // ../s3player/src/server.rs.
+    static let apiBase = "api/v1"
+
+    static let unsupportedAPIVersionMessage =
+        "This app and the server use different API versions. Update the app or the server."
+
+    /// The URL of an API path such as `shows/stations` on `host`.
+    static func apiURL(host: URL, path: String) -> URL {
+        host.appendingPathComponent(apiBase).appendingPathComponent(path)
+    }
+
     let host: URL
     let token: String
+    private let auth: AuthViewModel
     var session: URLSession = .shared
     var decoder: JSONDecoder = CatalogDecoder.make()
 
-    // Authorization: Bearer <site-token> is attached to every /api/* request,
+    // Authorization: Bearer <site-token> is attached to every API request,
     // including the audio stream URL consumed by AVPlayer.
     // X-Player-Session is attached only to player-session-protected endpoints
     // (validateSession, saveProgress) — never to browse, audio, or login.
@@ -54,64 +70,59 @@ struct APIClient {
         }
         self.host = url
         self.token = token
-    }
-
-    init(host: URL, token: String, session: URLSession = .shared) {
-        self.host = host
-        self.token = token
-        self.session = session
+        self.auth = auth
     }
 
     func listStations() async throws -> StationsResponse {
-        try await get("api/shows/stations")
+        try await get("shows/stations")
     }
 
     func listShows(station: String) async throws -> ShowsResponse {
         let encoded = station.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? station
-        return try await get("api/shows/stations/\(encoded)/shows")
+        return try await get("shows/stations/\(encoded)/shows")
     }
 
     func listFavorites() async throws -> FavoritesResponse {
-        try await get("api/shows/favorites")
+        try await get("shows/favorites")
     }
 
     func addFavorite(showId: Int) async throws {
         let _: EmptyResponse = try await post(
-            "api/shows/\(showId)/favorite",
+            "shows/\(showId)/favorite",
             body: Optional<Empty>.none,
             playerSessionToken: nil
         )
     }
 
     func removeFavorite(showId: Int) async throws {
-        let _: EmptyResponse = try await delete("api/shows/\(showId)/favorite")
+        let _: EmptyResponse = try await delete("shows/\(showId)/favorite")
     }
 
     func listRecentShowEpisodes(showId: Int, limit: Int = 20) async throws -> RecentShowEpisodesResponse {
         try await get(
-            "api/shows/\(showId)/recent-episodes",
+            "shows/\(showId)/recent-episodes",
             queryItems: [URLQueryItem(name: "limit", value: String(limit))]
         )
     }
 
     func listMonths(showId: Int) async throws -> MonthsResponse {
-        try await get("api/shows/\(showId)/months")
+        try await get("shows/\(showId)/months")
     }
 
     func listEpisodes(showId: Int, year: Int, month: Int) async throws -> EpisodesResponse {
-        try await get("api/shows/\(showId)/months/\(year)/\(month)/episodes")
+        try await get("shows/\(showId)/months/\(year)/\(month)/episodes")
     }
 
     func getEpisodeDetail(episodeId: Int) async throws -> EpisodeDetail {
-        try await get("api/shows/episodes/\(episodeId)")
+        try await get("shows/episodes/\(episodeId)")
     }
 
     func getChapterSummaries(episodeId: Int) async throws -> ChapterSummariesResponse {
-        try await get("api/shows/episodes/\(episodeId)/chapter_summaries")
+        try await get("shows/episodes/\(episodeId)/chapter_summaries")
     }
 
     func audioStreamURL(episodeId: Int) -> URL? {
-        host.appendingPathComponent("api/shows/episodes/\(episodeId)/audio")
+        Self.apiURL(host: host, path: "shows/episodes/\(episodeId)/audio")
     }
 
     var authorizationHeaders: [String: String] {
@@ -121,31 +132,31 @@ struct APIClient {
     var bearerToken: String { token }
 
     func getProgress(episodeId: Int) async throws -> ProgressResponse {
-        try await get("api/player/episodes/\(episodeId)/progress")
+        try await get("player/episodes/\(episodeId)/progress")
     }
 
     func listRecentCompleted(limit: Int = 10) async throws -> RecentResponse {
-        try await get("api/player/recent-completed", queryItems: [URLQueryItem(name: "limit", value: String(limit))])
+        try await get("player/recent-completed", queryItems: [URLQueryItem(name: "limit", value: String(limit))])
     }
 
     func listInProgress(limit: Int = 10) async throws -> RecentResponse {
-        try await get("api/player/in-progress", queryItems: [URLQueryItem(name: "limit", value: String(limit))])
+        try await get("player/in-progress", queryItems: [URLQueryItem(name: "limit", value: String(limit))])
     }
 
     func deleteProgress(episodeId: Int, playerToken: String) async throws {
         let _: EmptyResponse = try await delete(
-            "api/player/episodes/\(episodeId)/progress",
+            "player/episodes/\(episodeId)/progress",
             playerSessionToken: playerToken
         )
     }
 
     func claimSession() async throws -> ClaimResponse {
-        try await post("api/player/session/claim", body: Optional<Empty>.none, playerSessionToken: nil)
+        try await post("player/session/claim", body: Optional<Empty>.none, playerSessionToken: nil)
     }
 
     func validateSession(playerToken: String) async throws {
         let _: EmptyResponse = try await post(
-            "api/player/session/validate",
+            "player/session/validate",
             body: Optional<Empty>.none,
             playerSessionToken: playerToken
         )
@@ -159,7 +170,7 @@ struct APIClient {
         completed: Bool
     ) async throws {
         let _: EmptyResponse = try await post(
-            "api/player/episodes/\(episodeId)/progress",
+            "player/episodes/\(episodeId)/progress",
             body: ProgressRequest(
                 position_ms: positionMs,
                 duration_ms: durationMs,
@@ -223,7 +234,7 @@ struct APIClient {
         queryItems: [URLQueryItem] = []
     ) throws -> URLRequest {
         var components = URLComponents(
-            url: host.appendingPathComponent(path),
+            url: Self.apiURL(host: host, path: path),
             resolvingAgainstBaseURL: false
         )
         components?.queryItems = queryItems.isEmpty ? nil : queryItems
@@ -272,6 +283,11 @@ struct APIClient {
             } catch let error as DecodingError {
                 throw APIError.decoding(error)
             }
+        case 400:
+            // The server uses 400 for nothing else; malformed input is 422.
+            // Handled here, once, for every request: the session ends.
+            auth.endSessionForUnsupportedAPIVersion()
+            throw APIError.unsupportedAPIVersion
         case 401:
             throw APIError.unauthorized
         case 404:
