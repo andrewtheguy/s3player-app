@@ -213,6 +213,15 @@ The server serves one API version at a time and answers 400 for any other. The a
 | `GET` | `/api/v1/player/in-progress` | Continue-listening rail. |
 | `GET` | `/api/v1/player/recent-completed` | Recently-played rail. |
 
+## Known limitations
+
+Rare timing cases in sign-out and progress sync that are accepted, not handled:
+
+- **Sign-out while a progress save is in flight.** Sign-out, including the one a 401 or an API version mismatch causes, cancels the save. The cancelled request is treated as an offline failure, so its position is queued after the queue was cleared, and the first successful save after the next sign-in sends it to whichever host is then in use.
+- **A late response from an earlier session.** A 401 or 400 that arrives for a request made before a sign-out ends the current session, even if it is a new one on another host.
+- **A version change between the progress lookup and the audio download.** The audio downloader does not treat a 400 as a version mismatch. It reports a download failure, and the next API request ends the session.
+- **Progress writes that finish out of order.** A queued write is dated when it fails, not when it was made, so an older write that fails after a newer one was sent is still flushed later.
+
 ## Distribution
 
 Create an iOS device archive and export a development `.ipa` in one step:
